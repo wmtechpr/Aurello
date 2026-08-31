@@ -94,14 +94,9 @@ async function setupCan(canvas) {
   let canGroup = new THREE.Group()
   scene.add(canGroup)
 
-  // soft elliptical shadow under the can (same tone as page)
-  const shadowGeo = new THREE.CircleGeometry(0.58, 32)
-  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x731f17, transparent: true, opacity: 0.13 })
-  const shadow = new THREE.Mesh(shadowGeo, shadowMat)
-  shadow.scale.set(1.15, 0.48, 1)
-  shadow.position.y = -0.88
-  canGroup.add(shadow)
-
+  // shadow now handled by CSS drop-shadow on the canvas container (.journey-can, .can-product-card)
+  // previous CircleGeometry shadow caused "see-through" because it was inside the transparent plane
+  // and rotated with the group. Keep only a tiny ground contact that never shows through.
   let canMesh = null
   let rafId = 0
   let t = Math.random() * Math.PI * 2
@@ -214,11 +209,9 @@ async function setupCan(canvas) {
       canGroup.position.y = idleY
       canGroup.rotation.z = baseRotationZ + idleR
       canGroup.rotation.y = baseRotationY + idleZ
-      // keep can facing camera; add micro depth
-      canMesh.rotation.y = Math.sin(t * 0.33) * 0.045
-      canMesh.rotation.x = Math.sin(t * 0.28) * 0.02
-      shadow.material.opacity = 0.11 + Math.sin(t * 0.9) * 0.02
-      shadow.scale.set(1.15 + Math.sin(t * 0.6) * 0.05, 0.48, 1)
+      // keep can facing camera; add micro depth - keep small so transparent plane doesn't show edge artifacts
+      canMesh.rotation.y = Math.sin(t * 0.33) * 0.025
+      canMesh.rotation.x = Math.sin(t * 0.28) * 0.012
 
       fitRenderer(renderer, canvas, camera)
       renderer.render(scene, camera)
@@ -261,8 +254,6 @@ async function setupCan(canvas) {
       if (canMesh.material.map) canMesh.material.map.dispose()
       canMesh.material.dispose()
     }
-    shadow.geometry.dispose()
-    shadow.material.dispose()
   }
 }
 
