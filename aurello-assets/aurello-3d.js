@@ -13,10 +13,14 @@ document.documentElement.classList.add('has-aurello-3d')
 function loadTexture(url) {
   return new Promise((resolve, reject) => {
     const loader = new THREE.TextureLoader()
+    loader.setCrossOrigin('anonymous')
     loader.load(
       url,
       (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace
+        tex.minFilter = THREE.LinearMipmapLinearFilter
+        tex.magFilter = THREE.LinearFilter
+        tex.generateMipmaps = true
         tex.anisotropy = 4
         resolve(tex)
       },
@@ -72,6 +76,9 @@ function fitRenderer(renderer, canvas, camera) {
 }
 
 // ---------- CANS ----------
+// Use flat plane with MeshBasicMaterial so the photograph is reproduced pixel-perfect.
+// Keeps exact aspect, preserves transparency, needs no lights. This matches the 2D fallback
+// and avoids the black-cylinder problem from wrapping a flat label onto a CylinderGeometry.
 async function setupCan(canvas) {
   const url = canvas.dataset.can3d
   if (!url) return
@@ -79,45 +86,39 @@ async function setupCan(canvas) {
   if (!renderer) return
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(18, 1, 0.1, 100)
-  camera.position.set(0, 0.18, 4.2)
-
-  const ambient = new THREE.AmbientLight(0xffffff, 1.15)
-  const dir = new THREE.DirectionalLight(0xfff3d8, 1.1)
-  dir.position.set(2.2, 3, 2.5)
-  const fill = new THREE.DirectionalLight(0xffffff, 0.55)
-  fill.position.set(-2, 1.2, 1.5)
-  scene.add(ambient, dir, fill)
+  // Orthographic keeps the image undistorted regardless of container aspect
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+  camera.position.set(0, 0, 2)
+  camera.lookAt(0, 0, 0)
 
   let canGroup = new THREE.Group()
   scene.add(canGroup)
 
-  // shadow catcher plane
-  const shadowGeo = new THREE.CircleGeometry(0.62, 32)
-  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x731f17, transparent: true, opacity: 0.14 })
+  // soft elliptical shadow under the can (same tone as page)
+  const shadowGeo = new THREE.CircleGeometry(0.58, 32)
+  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x731f17, transparent: true, opacity: 0.13 })
   const shadow = new THREE.Mesh(shadowGeo, shadowMat)
-  shadow.rotation.x = -Math.PI / 2
-  shadow.position.y = -0.92
+  shadow.scale.set(1.15, 0.48, 1)
+  shadow.position.y = -0.88
   canGroup.add(shadow)
 
   let canMesh = null
-  let topCap = null
-  let bottomCap = null
-  let rimTop = null
-  let rimBottom = null
   let rafId = 0
   let t = Math.random() * Math.PI * 2
   let isVisible = true
   let destroyed = false
 
-  const baseRotationY = -0.28
-  const baseRotationX = 0.06
-  const baseRotationZ = -0.06
+  const baseRotationY = 0
+  const baseRotationZ = -0.03
 
   const observer = new IntersectionObserver(
     (entries) => {
       isVisible = entries[0]?.isIntersecting ?? true
-      if (isVisible && !prefersReduced && !destroyed) ensureLoop()
+      if (isVisible && !prefersReduced && !destroyed && canMesh) ensureLoop()
+      if (isVisible && canMesh) {
+        fitRenderer(renderer, canvas, camera)
+        renderer.render(scene, camera)
+      }
     },
     { threshold: 0 }
   )
@@ -127,11 +128,41 @@ async function setupCan(canvas) {
     if (document.hidden) {
       if (rafId) cancelAnimationFrame(rafId)
       rafId = 0
-    } else if (isVisible && !prefersReduced) ensureLoop()
+    } else if (isVisible && !prefersReduced && canMesh) ensureLoop()
   }
   document.addEventListener('visibilitychange', onVisibility)
 
-  const onResize = () => fitRenderer(renderer, canvas, camera)
+  const updateCameraForMesh = (tex) => {
+    const rect = canvas.getBoundingClientRect()
+    const vw = Math.max(1, rect.width)
+    const vh = Math.max(1, rect.height)
+    const canvasAspect = vw / vh
+    const texAspect = tex.image.width / tex.image.height
+    // Fit the plane inside an orthographic frustum that mimics object-fit:contain
+    const viewH = 1.85
+    const viewW = viewH * canvasAspect
+    camera.left = -viewW
+    camera.right = viewW
+    camera.top = viewH
+    camera.bottom = -viewH
+    camera.updateProjectionMatrix()
+    // Scale plane to contain with a tiny margin (0.96) so drop-shadow not clipped
+    const planeH = viewH * 1.68
+    const planeW = planeH * texAspect
+    if (canMesh) {
+      canMesh.scale.set(1, 1, 1)
+      // geometry is unit plane 1x1, we scale to desired size
+      const scaleX = planeW
+      const scaleY = planeH
+      canMesh.scale.set(scaleX, scaleY, 1)
+    }
+  }
+
+  const onResize = () => {
+    if (canMesh && canMesh.material.map) updateCameraForMesh(canMesh.material.map)
+    fitRenderer(renderer, canvas, camera)
+    renderer.render(scene, camera)
+  }
   window.addEventListener('resize', onResize, { passive: true })
 
   fitRenderer(renderer, canvas, camera)
@@ -144,84 +175,30 @@ async function setupCan(canvas) {
     tex.repeat.set(1, 1)
     tex.needsUpdate = true
 
-    // Can geometry — cylinder + caps to look like real can
-    const height = 1.72
-    const radius = 0.52
-    const radialSegments = 64
-
-    const bodyGeo = new THREE.CylinderGeometry(radius, radius, height, radialSegments, 1, true)
-    // fix UV so label wraps once around
-    const uvAttr = bodyGeo.attributes.uv
-    for (let i = 0; i < uvAttr.count; i++) {
-      const u = uvAttr.getX(i)
-      uvAttr.setX(i, u)
-    }
-    uvAttr.needsUpdate = true
-
-    const bodyMat = new THREE.MeshStandardMaterial({
+    const geo = new THREE.PlaneGeometry(1, 1)
+    const mat = new THREE.MeshBasicMaterial({
       map: tex,
-      roughness: 0.34,
-      metalness: 0.08,
-      transparent: false
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false
     })
-
-    canMesh = new THREE.Mesh(bodyGeo, bodyMat)
+    canMesh = new THREE.Mesh(geo, mat)
+    // slight 3D tilt to keep the “floating can” feel without needing lights
+    canMesh.position.z = 0.02
     canGroup.add(canMesh)
 
-    // metallic caps material
-    const metalMat = new THREE.MeshStandardMaterial({
-      color: 0xe8e8e8,
-      roughness: 0.22,
-      metalness: 0.78
-    })
-    const innerMetalMat = new THREE.MeshStandardMaterial({
-      color: 0xd9d9d9,
-      roughness: 0.28,
-      metalness: 0.65
-    })
-
-    const capGeo = new THREE.CircleGeometry(radius * 0.98, radialSegments)
-    topCap = new THREE.Mesh(capGeo, metalMat)
-    topCap.rotation.x = -Math.PI / 2
-    topCap.position.y = height / 2
-    canGroup.add(topCap)
-
-    bottomCap = new THREE.Mesh(capGeo, innerMetalMat)
-    bottomCap.rotation.x = Math.PI / 2
-    bottomCap.position.y = -height / 2
-    canGroup.add(bottomCap)
-
-    // thin rims
-    const rimGeo = new THREE.TorusGeometry(radius, 0.018, 12, radialSegments)
-    rimTop = new THREE.Mesh(rimGeo, metalMat)
-    rimTop.rotation.x = Math.PI / 2
-    rimTop.position.y = height / 2 - 0.01
-    canGroup.add(rimTop)
-
-    rimBottom = new THREE.Mesh(rimGeo, metalMat)
-    rimBottom.rotation.x = Math.PI / 2
-    rimBottom.position.y = -height / 2 + 0.01
-    canGroup.add(rimBottom)
-
-    // subtle pull-tab
-    const tabGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.012, 24)
-    const tab = new THREE.Mesh(tabGeo, metalMat)
-    tab.position.set(0.12, height / 2 + 0.012, 0.12)
-    tab.rotation.z = 0.2
-    canGroup.add(tab)
-
-    const ringGeo = new THREE.TorusGeometry(0.055, 0.012, 10, 24)
-    const ring = new THREE.Mesh(ringGeo, metalMat)
-    ring.position.set(0.18, height / 2 + 0.018, 0.18)
-    ring.rotation.x = Math.PI / 2
-    canGroup.add(ring)
-
+    updateCameraForMesh(tex)
     fitRenderer(renderer, canvas, camera)
     renderer.render(scene, camera)
     if (!prefersReduced) ensureLoop()
+    // force one more layout pass after images/fonts load
+    setTimeout(() => {
+      updateCameraForMesh(tex)
+      fitRenderer(renderer, canvas, camera)
+      renderer.render(scene, camera)
+    }, 300)
   } catch (e) {
     console.warn('[aurello-3d] can texture failed', url, e)
-    // keep 2D fallback painted earlier
     return
   }
 
@@ -231,17 +208,17 @@ async function setupCan(canvas) {
       rafId = 0
       if (destroyed || document.hidden) return
       t += 0.006
-      const idleY = Math.sin(t * 0.7) * 0.06
-      const idleX = Math.sin(t * 0.42) * 0.035
-      const idleR = Math.sin(t * 0.35) * 0.04
+      const idleY = Math.sin(t * 0.7) * 0.045
+      const idleR = Math.sin(t * 0.42) * 0.02
+      const idleZ = Math.sin(t * 0.35) * 0.025
       canGroup.position.y = idleY
-      canGroup.rotation.y = baseRotationY + idleX
-      canGroup.rotation.x = baseRotationX + Math.sin(t * 0.5) * 0.015
       canGroup.rotation.z = baseRotationZ + idleR
-      // gentle top highlight shift
-      dir.position.x = 2.2 + Math.sin(t * 0.33) * 0.3
-      shadow.material.opacity = 0.13 + Math.sin(t) * 0.015
-      shadow.scale.setScalar(1 + Math.sin(t * 0.6) * 0.04)
+      canGroup.rotation.y = baseRotationY + idleZ
+      // keep can facing camera; add micro depth
+      canMesh.rotation.y = Math.sin(t * 0.33) * 0.045
+      canMesh.rotation.x = Math.sin(t * 0.28) * 0.02
+      shadow.material.opacity = 0.11 + Math.sin(t * 0.9) * 0.02
+      shadow.scale.set(1.15 + Math.sin(t * 0.6) * 0.05, 0.48, 1)
 
       fitRenderer(renderer, canvas, camera)
       renderer.render(scene, camera)
@@ -252,21 +229,24 @@ async function setupCan(canvas) {
     rafId = requestAnimationFrame(loop)
   }
 
-  // GSAP bridge: if ScrollTrigger animates .journey-can container, our inner group stays complementary
-  // Also add subtle parallax on mousemove for hero/journey cans
-  if (!prefersReduced && canvas.closest('.journey-can, .hero-can-motion, .can-collection__grid')) {
-    const el = canvas.closest('.journey-can, .hero-can-motion') || canvas
-    el.addEventListener('mousemove', (e) => {
-      const r = el.getBoundingClientRect()
-      const nx = ((e.clientX - r.left) / r.width - 0.5) * 2
-      const ny = ((e.clientY - r.top) / r.height - 0.5) * 2
-      canGroup.rotation.y = baseRotationY + nx * 0.12
-      canGroup.rotation.x = baseRotationX + ny * -0.06
-    })
-    el.addEventListener('mouseleave', () => {
-      canGroup.rotation.y = baseRotationY
-      canGroup.rotation.x = baseRotationX
-    })
+  // subtle parallax on mousemove for journey/hero
+  if (!prefersReduced) {
+    const hoverRoot = canvas.closest('.journey-can')
+    const target = hoverRoot || canvas.closest('.hero-can-motion') || canvas
+    const interactive = hoverRoot || canvas.closest('.can-product-card') ? target : null
+    if (interactive) {
+      target.addEventListener('mousemove', (e) => {
+        const r = target.getBoundingClientRect()
+        const nx = ((e.clientX - r.left) / r.width - 0.5) * 2
+        const ny = ((e.clientY - r.top) / r.height - 0.5) * 2
+        canGroup.rotation.y = nx * 0.14
+        canGroup.rotation.x = ny * -0.06
+      })
+      target.addEventListener('mouseleave', () => {
+        canGroup.rotation.y = baseRotationY
+        canGroup.rotation.x = 0
+      })
+    }
   }
 
   canvas._aurelloDestroy = () => {
@@ -276,6 +256,13 @@ async function setupCan(canvas) {
     window.removeEventListener('resize', onResize)
     document.removeEventListener('visibilitychange', onVisibility)
     renderer.dispose()
+    if (canMesh) {
+      canMesh.geometry.dispose()
+      if (canMesh.material.map) canMesh.material.map.dispose()
+      canMesh.material.dispose()
+    }
+    shadow.geometry.dispose()
+    shadow.material.dispose()
   }
 }
 
