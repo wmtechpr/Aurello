@@ -959,22 +959,40 @@ html.has-aurello-3d .footer-citrus{opacity:.24}
       crossorigin="anonymous"
     ></script>
     <script>
+      // Early WebGL detection — set has-aurello-3d BEFORE 2d fallback tries to claim canvas.
+      // Prevents "Canvas has an existing context of a different type" which caused black cans.
+      try {
+        var _probe = document.createElement('canvas');
+        var _gl = _probe.getContext('webgl2') || _probe.getContext('webgl') || _probe.getContext('experimental-webgl');
+        if (_gl && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          document.documentElement.classList.add('has-aurello-3d');
+        }
+      } catch (e) {}
+    </script>
+    <script>
       /* Paint the original product photography into each 3D canvas straight away.
-         It is what shows before three.js is ready, and what stays if it never is. */
-      document
-        .querySelectorAll('canvas[data-can3d],canvas[data-citrus3d="single"]')
-        .forEach((canvas) => {
-          const src = canvas.dataset.can3d || canvas.dataset.citrusSrc;
-          if (!src) return;
-          const image = new Image();
-          image.decoding = 'async';
-          image.onload = () => {
-            if (document.documentElement.classList.contains('has-aurello-3d')) return;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-          };
-          image.src = src;
-        });
+          It is what shows before three.js is ready, and what stays if it never is.
+          Now guarded: only run when has-aurello-3d was NOT set (no WebGL / reduced motion). */
+      if (!document.documentElement.classList.contains('has-aurello-3d')) {
+        document
+          .querySelectorAll('canvas[data-can3d],canvas[data-citrus3d="single"]')
+          .forEach((canvas) => {
+            const src = canvas.dataset.can3d || canvas.dataset.citrusSrc;
+            if (!src) return;
+            const image = new Image();
+            image.decoding = 'async';
+            image.onload = () => {
+              if (document.documentElement.classList.contains('has-aurello-3d')) return;
+              // Check context not already WebGL
+              try {
+                const ctx = canvas.getContext('2d');
+                if (ctx) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+              } catch (e) {}
+            };
+            image.onerror = () => {};
+            image.src = src;
+          });
+      }
     </script>
     <script type="module" src="aurello-assets/aurello-3d.js"></script>
     <script>
